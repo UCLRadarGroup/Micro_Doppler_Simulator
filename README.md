@@ -4,14 +4,14 @@ Example scripts and Jupyter notebooks that show the micro-Doppler signatures of 
 
 ![Simulated micro-Doppler signatures](figures/microdoppler_drone_bird_person.png)
 
-> These are outputs of a simplified point-scatterer simulation for teaching. The shapes of the signatures are realistic; the signal levels and geometry are approximate. They are not measured data.
+> These are outputs of a simplified point-scatterer simulation for teaching, not measured radar data. The shapes of the signatures are qualitatively representative; the signal levels and geometry are approximate.
 
 ## Notebooks
 
 | Notebook | What it covers | Run online |
 |---|---|---|
 | [1. Radar basics](notebooks/01_radar_basics.ipynb) | Range from echo delay, Doppler shift, and a first micro-Doppler example | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/01_radar_basics.ipynb) |
-| [2. Drone, bird or person?](notebooks/02_drone_bird_person.ipynb) | The three signatures side by side, basic vs advanced bird, and blade flashes from one rotor | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/02_drone_bird_person.ipynb) |
+| [2. Drone, bird or person?](notebooks/02_drone_bird_person.ipynb) | How the models are built, the three signatures side by side, basic vs advanced bird, a flock, and blade flashes vs HERM lines | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/02_drone_bird_person.ipynb) |
 | [3. Explore the parameters](notebooks/03_explore_parameters.ipynb) | Frequency band, rotor speed, spectrogram window length and bird flight behaviour | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/03_explore_parameters.ipynb) |
 
 The quickest way to try them is the **Open in Colab** buttons: nothing to install, just a Google account.
@@ -20,18 +20,40 @@ The quickest way to try them is the **Open in Colab** buttons: nothing to instal
 
 Each target is a set of point scatterers whose positions change over time. The radar return is
 
-$$s(t) = \sum_k a_k \, e^{-j 4\pi r_k(t)/\lambda} + \text{noise}$$
+$$s(t) = \sum_k a_k \, e^{j\phi_k} \, e^{-j 4\pi r_k(t)/\lambda} + \text{noise}$$
 
 where $r_k(t)$ is the range to scatterer $k$. A spectrogram (short-time Fourier transform) of $s(t)$ shows the micro-Doppler signature.
 
-- **Drone**: body plus 4 rotors with 2 blades each, about 100 revolutions per second
-- **Bird (basic)**: body plus two wings flapping 4 times a second
-- **Bird (advanced)**: flap-glide flight, a two-part wing (upper arm and forearm), a slower downstroke with the forearm swept back on the upstroke, and small random changes in flap rate, flap size and speed
-- **Person**: torso plus legs and arms swinging once per stride
+- **Geometry**: an X-band (10 GHz) radar on the ground; each target starts 100 m away and comes straight towards it. Positive Doppler means closing.
+- **Drone**: body plus 4 rotors with 2 blades each, about 95 to 110 revolutions per second, with rotor speeds that wander slightly as a flight controller adjusts them. Blades are modelled as smooth, specular lines.
+- **Bird (basic)**: body plus two wings flapping up and down 5 times a second.
+- **Bird (advanced)**: the same bird with flap-glide flight, a two-part wing (upper arm and forearm), a slower downstroke with the forearm swept back on the upstroke, a bobbing body, and small random changes in flap rate, flap size and speed.
+- **Bird flock**: five advanced birds with different positions, speeds and flap rates.
+- **Person**: torso plus legs and arms swinging like pendulums. Real feet stop on the ground during each step; these do not.
+
+Wings and limbs are modelled as rough (diffuse) surfaces, and blade points are kept less than a quarter wavelength apart, so the results do not depend on how many points are used.
+
+The diagrams below are drawn from the same position functions the simulation uses.
+
+![Drone model geometry](figures/drone_model_geometry.png)
+
+![Bird model geometry](figures/bird_model_geometry.png)
+
+### Example outputs
 
 ![Basic vs advanced bird model](figures/bird_basic_vs_advanced.png)
 
-All the physical settings are in `default_config()` in [`microdoppler.py`](microdoppler.py). The code checks that a single moving point gives the expected Doppler shift, and stops with an error if a setting would make the signature alias.
+![One bird vs a flock of five](figures/bird_flock.png)
+
+![Blade flashes vs HERM lines](figures/blade_flashes_vs_herm_lines.png)
+
+A short spectrogram window shows individual blade flashes; a long one shows HERM lines. For $N$ blades at $f_{rot}$ revolutions per second the HERM lines are spaced by $N f_{rot}$; the flash rate is $N f_{rot}$ for an even number of blades and $2 N f_{rot}$ for an odd number.
+
+All the physical settings are in `default_config()` in [`microdoppler.py`](microdoppler.py). The code stops with an error if a setting would make a signature alias, or if a spectrogram window is longer than the signal. Notebook 1 checks that a single moving point gives the expected Doppler shift.
+
+## Further reading
+
+See [LITERATURE.md](LITERATURE.md) for a selected list of publications on drone and bird micro-Doppler, from the foundations to recent work on classification.
 
 ## Run it on your own computer
 
@@ -45,3 +67,8 @@ jupyter notebook notebooks
 Or open the folder in VS Code with the Python and Jupyter extensions installed.
 
 Tested with Python 3.13, NumPy 2.5.3, SciPy 1.18.1 and Matplotlib 3.11.2.
+
+## Version history
+
+- **v2**: corrected scatterer models (no false flashes from point spacing; rough wings and limbs), consistent sign convention (positive = closing), advanced bird and flock, rotor speed variation, blade flashes vs HERM lines, model diagrams, literature list, and fixes from an independent review.
+- **v1**: first release for the workshop.
