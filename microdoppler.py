@@ -78,6 +78,9 @@ def default_config():
             "rotor_rate_variation_fraction": 0.02,
             "rotor_rate_correlation_s": 0.1,
             "rotor_seed": 3,
+            # flight path: {"type": "straight"} (towards the radar),
+            # "stop_and_go" or "orbit"; see body_path()
+            "trajectory": {"type": "straight"},
         },
         "bird_basic": {
             # Wings span sideways (y) and flap up and down in the y-z plane,
@@ -123,6 +126,7 @@ def default_config():
             "amplitude_jitter_fraction": 0.1,  # std of flap-amplitude changes
             "jitter_correlation_s": 0.25,      # how quickly they wander
             "behaviour_seed": 7,               # flight behaviour and scatter phases
+            "trajectory": {"type": "straight"},   # or "orbit"; see body_path()
         },
         "flock": {
             # N advanced birds, each a variation on the "bird_advanced" settings
@@ -168,6 +172,18 @@ def default_config():
             "reference_snr_db": 50.0,
             "reference_range_m": 100.0,
             "seed": 4,
+            # stationary ground clutter: point scatterers spread along range,
+            # each moving slightly (wind), so the clutter has a narrow Doppler
+            # spread around 0 Hz
+            "clutter": {
+                "enabled": False,
+                "range_m": [20.0, 290.0],
+                "spacing_m": 1.5,
+                "rcs_m2": 1.0,              # per scatterer (order of magnitude for land clutter)
+                "wander_m": 0.001,          # rms random movement of each scatterer
+                "wander_correlation_s": 0.2,
+                "seed": 8,
+            },
             # typical speeds and representative X-band RCS for each class
             # (orders of magnitude only: RCS changes a lot with aspect,
             # size and species)
@@ -272,6 +288,50 @@ def diffuse_amplitudes(n_points, total_rms_amplitude, rng):
     return total_rms_amplitude / np.sqrt(n_points) * np.exp(1j * phases)
 
 
+def _smooth_step(t, start_s, duration_s):
+    """0 before start_s, 1 after start_s + duration_s, raised-cosine between."""
+    u = np.clip((t - start_s) / duration_s, 0.0, 1.0)
+    return 0.5 - 0.5 * np.cos(np.pi * u)
+
+
+def body_path(t, p, speed):
+    """Body position (x, y, z without bob) and horizontal unit direction of
+    travel (fx, fy) for the trajectory in p["trajectory"].
+
+    speed: path speed (m/s) at each sample, e.g. the approach speed with any
+    random variation already applied.
+
+    Trajectory types:
+      straight     fly along -x, straight towards the radar
+      stop_and_go  approach, slow to a hover, hover, then fly away:
+                   decelerate_at_s, ramp_s, hover_s, retreat_speed_m_per_s
+      orbit        circle a point at constant height: centre_range_m,
+                   radius_m, start_angle_deg (0 = far side), clockwise
+    """
+    tr = p["trajectory"]
+    dt = t[1] - t[0]
+    z = np.full_like(t, p["altitude_m"])
+    if tr["type"] == "straight":
+        x = p["start_range_m"] - integrate(speed, dt)
+        return x, np.zeros_like(t), z, -np.ones_like(t), np.zeros_like(t)
+    if tr["type"] == "stop_and_go":
+        t1 = tr["decelerate_at_s"]
+        t2 = t1 + tr["ramp_s"] + tr["hover_s"]
+        # signed speed towards the radar: + approaching, - flying away
+        v = (speed * (1 - _smooth_step(t, t1, tr["ramp_s"]))
+             - tr["retreat_speed_m_per_s"] * _smooth_step(t, t2, tr["ramp_s"]))
+        x = p["start_range_m"] - integrate(v, dt)
+        fx = np.where(t < t2, -1.0, 1.0)
+        return x, np.zeros_like(t), z, fx, np.zeros_like(t)
+    if tr["type"] == "orbit":
+        sign = -1.0 if tr["clockwise"] else 1.0
+        phi = np.deg2rad(tr["start_angle_deg"]) + sign * integrate(speed, dt) / tr["radius_m"]
+        x = tr["centre_range_m"] + tr["radius_m"] * np.cos(phi)
+        y = tr["radius_m"] * np.sin(phi)
+        return x, y, z, -sign * np.sin(phi), sign * np.cos(phi)
+    raise ValueError(f"unknown trajectory type {tr['type']!r}")
+
+
 def drone_positions(t, p, lam_m):
     """Quadcopter: body point plus coherent point scatterers along each blade.
 
@@ -301,10 +361,8 @@ def drone_positions(t, p, lam_m):
         shorter than the flash interval separates flashes in time; a window
         covering many revolutions separates HERM lines in frequency.
     """
-    x_body = p["start_range_m"] - p["approach_speed_m_per_s"] * t
-    alt = np.full_like(t, p["altitude_m"])
-    zero = np.zeros_like(t)
-    positions = [(x_body, zero, alt)]
+    x_body, y_body, alt, _, _ = body_path(t, p, np.full_like(t, p["approach_speed_m_per_s"]))
+    positions = [(x_body, y_body, alt)]
     amps = [complex(p["body_amplitude"])]
 
     # quarter-wavelength spacing (or finer) avoids false flashes
@@ -328,7 +386,7 @@ def drone_positions(t, p, lam_m):
             angle = spin * 2 * np.pi * rotor_cycles + 2 * np.pi * b / p["blades_per_rotor"]
             for rad in radii:
                 x = x_body + hub_x + rad * np.cos(angle)
-                y = hub_y + rad * np.sin(angle)
+                y = y_body + hub_y + rad * np.sin(angle)
                 positions.append((x, y, alt))
                 amps.append(point_amp)
     return np.array(positions), np.array(amps, dtype=complex)
@@ -398,8 +456,9 @@ def stroke_waveform(phase_cycles, downstroke_fraction):
 
 
 def bird_advanced_positions(t, p, lam_m):
-    """Bird flying straight at the radar, wings spanning sideways (y) and
-    flapping in the y-z plane. Each wing = upper arm + forearm, with
+    """Bird following p["trajectory"] (by default straight at the radar),
+    wings spanning at right angles to its direction of travel and flapping
+    up and down. Each wing = upper arm + forearm, with
     flap-glide flight, an asymmetric stroke, the forearm swept back (away
     from the radar) on the upstroke, a bobbing body and random variation."""
     rng_speed, rng_rate, rng_amp, rng_env, rng_scatter = spawn_rngs(p["behaviour_seed"], 5)
@@ -407,7 +466,12 @@ def bird_advanced_positions(t, p, lam_m):
 
     speed = p["approach_speed_m_per_s"] * positive_factor(
         p["speed_variation_fraction"], smooth_noise(t, 1.0, rng_speed), "speed")
-    x_body = p["start_range_m"] - integrate(speed, dt)
+    if p["trajectory"]["type"] == "stop_and_go":
+        raise ValueError("birds cannot hover: use a straight or orbit trajectory")
+    x_body, y_body, z_path, fx, fy = body_path(t, p, speed)
+    # wings span at right angles to the direction of travel; "back" is behind it
+    span_x, span_y = fy, -fx
+    back_x, back_y = -fx, -fy
 
     rate_hz = p["flap_rate_hz"] * positive_factor(
         p["rate_jitter_fraction"], smooth_noise(t, p["jitter_correlation_s"], rng_rate),
@@ -429,26 +493,26 @@ def bird_advanced_positions(t, p, lam_m):
     theta_fore = mean + a_fore * w_fore
     sweep = np.deg2rad(p["upstroke_sweep_deg"]) * upstroke * env
 
-    z_body = p["altitude_m"] - p["body_bob_m"] * env * w_upper   # up on the downstroke
-    positions = [(x_body, np.zeros_like(t), z_body)]
+    z_body = z_path - p["body_bob_m"] * env * w_upper   # up on the downstroke
+    positions = [(x_body, y_body, z_body)]
     amps = [complex(p["body_amplitude"])]
     n = p["points_per_segment"]
     s_up = (np.arange(n) + 0.5) * p["upper_arm_length_m"] / n
     s_fore = (np.arange(n) + 0.5) * p["forearm_length_m"] / n
     for side in (+1, -1):
-        wrist_y = side * p["upper_arm_length_m"] * np.cos(theta_upper)
+        wrist_out = side * p["upper_arm_length_m"] * np.cos(theta_upper)   # along the span
         wrist_z = p["upper_arm_length_m"] * np.sin(theta_upper)
         for s, a in zip(s_up, diffuse_amplitudes(n, p["segment_amplitude"], rng_scatter)):
-            y = side * s * np.cos(theta_upper)
-            z = z_body + s * np.sin(theta_upper)
-            positions.append((x_body, y, z))
+            out = side * s * np.cos(theta_upper)
+            positions.append((x_body + out * span_x, y_body + out * span_y,
+                              z_body + s * np.sin(theta_upper)))
             amps.append(a)
         for s, a in zip(s_fore, diffuse_amplitudes(n, p["segment_amplitude"], rng_scatter)):
-            # the bird flies towards -x, so "swept back" means towards +x
-            x = x_body + s * np.sin(sweep)
-            y = wrist_y + side * s * np.cos(sweep) * np.cos(theta_fore)
-            z = z_body + wrist_z + s * np.cos(sweep) * np.sin(theta_fore)
-            positions.append((x, y, z))
+            out = wrist_out + side * s * np.cos(sweep) * np.cos(theta_fore)
+            behind = s * np.sin(sweep)                  # forearm swept back
+            positions.append((x_body + out * span_x + behind * back_x,
+                              y_body + out * span_y + behind * back_y,
+                              z_body + wrist_z + s * np.cos(sweep) * np.sin(theta_fore)))
             amps.append(a)
     return np.array(positions), np.array(amps, dtype=complex)
 
@@ -621,8 +685,10 @@ def rotor_signature_numbers(rate_hz, blades_per_rotor, blade_length_m,
 def radar_return(ranges_m, amplitudes, lam_m):
     if ranges_m.ndim != 2 or amplitudes.shape != (ranges_m.shape[0],):
         raise ValueError("ranges must be (n_scatterers, n_samples), amplitudes (n_scatterers,)")
-    phase = -4.0 * np.pi * ranges_m / lam_m
-    return (amplitudes[:, None] * np.exp(1j * phase)).sum(axis=0)
+    out = np.zeros(ranges_m.shape[1], dtype=complex)
+    for r_k, a_k in zip(ranges_m, amplitudes):      # one scatterer at a time: low memory
+        out += a_k * np.exp(-4j * np.pi * r_k / lam_m)
+    return out
 
 
 def add_noise(signal, snr_db, reference_amplitude, rng):
@@ -995,16 +1061,29 @@ def rti_target(name, cfg, t):
     return ranges_from_positions(pos), amps * scale
 
 
-def simulate_rti(names, cfg):
-    """Range profiles over time for one or more targets seen together.
+def clutter_scatterers(t, cfg):
+    """Ranges (n, n_profiles) and amplitudes of stationary ground clutter."""
+    c = cfg["rti"]["clutter"]
+    rng = np.random.default_rng(c["seed"])
+    base = np.arange(c["range_m"][0], c["range_m"][1], c["spacing_m"])
+    base = base + rng.uniform(0, c["spacing_m"], base.size)
+    amps = np.sqrt(c["rcs_m2"]) * np.exp(2j * np.pi * rng.uniform(size=base.size))
+    ranges = np.array([b + c["wander_m"] * smooth_noise(t, c["wander_correlation_s"], rng)
+                       for b in base])
+    return ranges, amps
+
+
+def simulate_rti_profiles(names, cfg):
+    """Complex range profiles over time for one or more targets (plus ground
+    clutter if rti.clutter.enabled).
 
     Each profile is a stepped-frequency sweep across rti.bandwidth_hz around
     the radar carrier, taken as instantaneous (stop-and-hop), Hann-weighted
     and inverse-FFT'd to range. Echo amplitude is sqrt(RCS) / R^2 relative to
     the reference target; noise is set by reference_snr_db.
 
-    Returns (time_s, range_m, power_db) with power in dB above the noise
-    floor, shape (n_ranges, n_profiles)."""
+    Returns (time_s, range_m, profiles, noise_floor): profiles has shape
+    (n_ranges, n_profiles) and noise_floor is the mean noise power per cell."""
     r_cfg = cfg["rti"]
     n_freq = int(round(r_cfg["bandwidth_hz"] / r_cfg["frequency_step_hz"]))
     freqs = cfg["radar"]["carrier_freq_hz"] + r_cfg["frequency_step_hz"] * (
@@ -1015,9 +1094,11 @@ def simulate_rti(names, cfg):
     t = np.arange(n_prof) / r_cfg["profile_rate_hz"]
     unambiguous_m = SPEED_OF_LIGHT_M_PER_S / (2 * r_cfg["frequency_step_hz"])
 
+    sources = [rti_target(name, cfg, t) + (name,) for name in names]
+    if r_cfg["clutter"]["enabled"]:
+        sources.append(clutter_scatterers(t, cfg) + ("clutter",))
     data = np.zeros((n_prof, n_freq), dtype=complex)
-    for name in names:
-        ranges, amps = rti_target(name, cfg, t)
+    for ranges, amps, name in sources:
         if ranges.max() >= unambiguous_m:
             raise ValueError(f"{name} is beyond the unambiguous range of {unambiguous_m:.0f} m")
         gain = (r_cfg["reference_range_m"] / ranges) ** 2          # two-way R^-4 in power
@@ -1035,9 +1116,48 @@ def simulate_rti(names, cfg):
     n_fft = 4 * n_freq                                              # 4x interpolation in range
     profiles = np.fft.ifft(data * window, n=n_fft, axis=1) * n_fft  # undo numpy's 1/n
     range_m = np.arange(n_fft) * unambiguous_m / n_fft
-    noise_floor = noise_var * np.sum(window**2)
-    power_db = 10 * np.log10(np.abs(profiles.T) ** 2 / noise_floor + 1e-12)
-    return t, range_m, power_db
+    return t, range_m, profiles.T, noise_var * np.sum(window**2)
+
+
+def power_above_noise_db(profiles, noise_floor):
+    return 10 * np.log10(np.abs(profiles) ** 2 / noise_floor + 1e-12)
+
+
+def simulate_rti(names, cfg):
+    """Range-time intensity in dB above the noise floor: (time_s, range_m,
+    power_db) with power_db of shape (n_ranges, n_profiles)."""
+    t, range_m, profiles, noise_floor = simulate_rti_profiles(names, cfg)
+    return t, range_m, power_above_noise_db(profiles, noise_floor)
+
+
+def mti_filter(x, n_pulses):
+    """Moving target indication: an n-pulse binomial canceller along the last
+    axis (slow time). 2 pulses: x[n] - x[n-1]; 3 pulses: x[n] - 2x[n-1] +
+    x[n-2]. Stationary echoes (0 Hz) cancel; echoes near multiples of the
+    pulse/profile rate (blind speeds) cancel too. Output is scaled so that
+    white noise keeps the same power, and is n_pulses - 1 samples shorter."""
+    if n_pulses < 2:
+        raise ValueError("an MTI canceller needs at least 2 pulses")
+    coeffs = np.array([1.0])
+    for _ in range(n_pulses - 1):
+        coeffs = np.convolve(coeffs, [1.0, -1.0])
+    out = np.zeros(x.shape[:-1] + (x.shape[-1] - n_pulses + 1,), dtype=complex)
+    for k, c_k in enumerate(coeffs):
+        out += c_k * x[..., n_pulses - 1 - k: x.shape[-1] - k]
+    return out / np.sqrt(np.sum(coeffs**2))
+
+
+def add_static_clutter(signal, t, clutter_to_noise_db, snr_db, reference_amplitude,
+                       wander_m, wander_correlation_s, lam_m, rng):
+    """Add a stationary clutter echo (e.g. the ground in the target's range
+    cell) to a slow-time signal. Its power is clutter_to_noise_db above the
+    noise used by add_noise(); a small random movement (wind) gives it a
+    narrow Doppler spread around 0 Hz."""
+    noise_power = reference_amplitude**2 / 10 ** (snr_db / 10)
+    amplitude = np.sqrt(noise_power * 10 ** (clutter_to_noise_db / 10))
+    wander = wander_m * smooth_noise(t, wander_correlation_s, rng)
+    return signal + amplitude * np.exp(1j * rng.uniform(0, 2 * np.pi)) * np.exp(
+        -4j * np.pi * wander / lam_m)
 
 
 def plot_rti(ax, t, range_m, power_db, title, range_lim_m=None, max_db=60.0):
@@ -1072,3 +1192,25 @@ def expected_snr_db(rcs_m2, range_m, cfg):
     r = cfg["rti"]
     return (r["reference_snr_db"] + 10 * np.log10(rcs_m2)
             - 40 * np.log10(np.asarray(range_m) / r["reference_range_m"]))
+
+
+def clutter_notch(signal, fs_hz, cutoff_hz, order):
+    """Zero-Doppler clutter notch for a slow-time signal: a zero-phase
+    Butterworth high-pass filter applied to the complex samples. Everything
+    within about +/- cutoff_hz of 0 Hz is suppressed; the response is
+    symmetric, so approaching and receding echoes are treated alike."""
+    from scipy.signal import butter, sosfiltfilt
+    if not 0 < cutoff_hz < fs_hz / 2:
+        raise ValueError("cutoff_hz must be between 0 and half the sample rate")
+    sos = butter(order, cutoff_hz, btype="highpass", fs=fs_hz, output="sos")
+    return sosfiltfilt(sos, signal.real) + 1j * sosfiltfilt(sos, signal.imag)
+
+
+def mti_response_db(doppler_hz, rate_hz, n_pulses):
+    """Power response of the n-pulse canceller (normalised as in
+    mti_filter) at a given Doppler, for a profile/pulse rate rate_hz."""
+    h2 = (2 * np.sin(np.pi * np.asarray(doppler_hz) / rate_hz)) ** (2 * (n_pulses - 1))
+    coeffs = np.array([1.0])
+    for _ in range(n_pulses - 1):
+        coeffs = np.convolve(coeffs, [1.0, -1.0])
+    return 10 * np.log10(h2 / np.sum(coeffs**2) + 1e-12)
