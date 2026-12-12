@@ -60,6 +60,38 @@ def default_config():
             "flap_rate_hz": 4.0,
             "flap_amplitude_deg": 40.0,
         },
+        "bird_advanced": {
+            # Geometry: bird flies along x towards the radar, wings span along
+            # y and flap in the y-z plane; the radar sees them from below.
+            "start_range_m": 100.0,
+            "altitude_m": 50.0,
+            "radial_speed_m_per_s": -8.0,      # mean speed; negative = approaching
+            "speed_variation_fraction": 0.1,   # slow random speed changes (std)
+            "body_amplitude": 1.0,
+            "body_bob_m": 0.02,                # body rises/falls with each beat
+            # two-segment wing (recommendation 2)
+            "upper_arm_length_m": 0.18,
+            "forearm_length_m": 0.14,
+            "points_per_segment": 8,
+            "wing_point_amplitude": 0.05,
+            "upper_arm_flap_amplitude_deg": 35.0,
+            "forearm_extra_amplitude_deg": 15.0,  # forearm swings further
+            "forearm_phase_lag_deg": 30.0,        # forearm lags the upper arm
+            "mean_wing_angle_deg": 5.0,           # dihedral, also the glide pose
+            # asymmetric stroke and upstroke fold (recommendation 3)
+            "downstroke_fraction": 0.6,        # share of each cycle spent going down
+            "upstroke_sweep_deg": 40.0,        # forearm swept back on the upstroke
+            # flap-glide behaviour (recommendation 1)
+            "flap_rate_hz": 5.0,
+            "flap_bout_s": [0.4, 1.0],         # min, max length of a flapping bout
+            "glide_s": [0.3, 0.8],             # min, max length of a glide
+            "ramp_s": 0.08,                    # time to start/stop flapping
+            # beat-to-beat variation (recommendation 4)
+            "rate_jitter_fraction": 0.08,      # std of flap-rate changes
+            "amplitude_jitter_fraction": 0.1,  # std of flap-amplitude changes
+            "jitter_correlation_s": 0.25,      # how quickly they wander
+            "behaviour_seed": 7,               # separate from the noise seed
+        },
         "person": {
             "start_range_m": 100.0,
             "altitude_m": 1.0,             # hip height
@@ -77,7 +109,8 @@ def default_config():
             # fast blades need short windows, slow limbs need long ones
             "window_samples": {"Drone (quadcopter)": 256,   # 12.8 ms at 20 kHz
                                "Bird": 1024,
-                               "Walking person": 2048},
+                               "Walking person": 2048,
+                               "Bird (advanced)": 1024},
             "overlap_fraction": 0.9,
             "dynamic_range_db": 50.0,
         },
@@ -176,10 +209,111 @@ def person_ranges(t, p):
     return np.array(ranges), np.array(amps)
 
 
+# --------------------------------------------------------------------------
+# Advanced bird model: flap-glide, two-segment wing, asymmetric stroke,
+# beat-to-beat variation. Still a simplified teaching model.
+# --------------------------------------------------------------------------
+def smooth_noise(t, correlation_s, rng):
+    """Zero-mean, unit-std random signal that wanders on a time scale of
+    correlation_s (white Gaussian knots, linearly interpolated)."""
+    n_knots = int(np.ceil((t[-1] - t[0]) / correlation_s)) + 2
+    knots_t = t[0] + correlation_s * np.arange(n_knots)
+    return np.interp(t, knots_t, rng.normal(size=n_knots))
+
+
+def flap_glide_envelope(t, bout_s, glide_s, ramp_s, rng):
+    """0 = gliding, 1 = full flapping. Starts mid-bout, alternates random
+    bout and glide lengths, with linear ramps of length ramp_s."""
+    assert bout_s[0] <= bout_s[1] and glide_s[0] <= glide_s[1] and ramp_s > 0
+    edges, state, now = [], 1.0, t[0] - rng.uniform(*bout_s) / 2
+    while now < t[-1]:
+        length = rng.uniform(*(bout_s if state == 1.0 else glide_s))
+        edges.append((now, now + length, state))
+        now += length
+        state = 1.0 - state
+    target = np.zeros_like(t)
+    for start, end, value in edges:
+        target[(t >= start) & (t < end)] = value
+    kernel = max(1, int(round(ramp_s / (t[1] - t[0]))))
+    padded = np.pad(target, kernel, mode="edge")   # avoid edge roll-off
+    return np.convolve(padded, np.ones(kernel) / kernel, mode="same")[kernel:-kernel]
+
+
+def stroke_waveform(phase_cycles, downstroke_fraction):
+    """Wing position over a cycle, +1 = top, -1 = bottom. The downstroke
+    takes downstroke_fraction of the cycle, the upstroke the rest.
+    Also returns an upstroke indicator (0..1) used for wing folding."""
+    d = downstroke_fraction
+    assert 0.0 < d < 1.0
+    u = np.mod(phase_cycles, 1.0)
+    down = u < d
+    w = np.where(down, np.cos(np.pi * u / d), -np.cos(np.pi * (u - d) / (1 - d)))
+    upstroke = np.where(down, 0.0, np.sin(np.pi * (u - d) / (1 - d)))  # 0 at ends, 1 mid-upstroke
+    return w, upstroke
+
+
+def bird_advanced_ranges(t, p):
+    """Bird flying along x towards the radar, wings spanning y and flapping
+    in the y-z plane. Each wing = upper arm + forearm (point scatterers)."""
+    rng = np.random.default_rng(p["behaviour_seed"])
+    dt = t[1] - t[0]
+
+    # body: slowly varying speed (rec. 4), integrated to position
+    speed = p["radial_speed_m_per_s"] * (
+        1 + p["speed_variation_fraction"] * smooth_noise(t, 1.0, rng))
+    x_body = p["start_range_m"] + np.concatenate([[0.0], np.cumsum(speed[:-1]) * dt])
+
+    # flapping: jittered rate integrated to phase, jittered amplitude,
+    # flap-glide envelope (recs. 1 and 4)
+    rate_hz = p["flap_rate_hz"] * (
+        1 + p["rate_jitter_fraction"] * smooth_noise(t, p["jitter_correlation_s"], rng))
+    assert np.all(rate_hz > 0), "rate jitter too large: flap rate went negative"
+    phase_cycles = np.concatenate([[0.0], np.cumsum(rate_hz[:-1]) * dt])
+    amp_scale = 1 + p["amplitude_jitter_fraction"] * smooth_noise(
+        t, p["jitter_correlation_s"], rng)
+    env = flap_glide_envelope(t, p["flap_bout_s"], p["glide_s"], p["ramp_s"], rng)
+
+    # asymmetric stroke (rec. 3)
+    w_upper, upstroke = stroke_waveform(phase_cycles, p["downstroke_fraction"])
+    w_fore, _ = stroke_waveform(phase_cycles - p["forearm_phase_lag_deg"] / 360.0,
+                                p["downstroke_fraction"])
+    mean = np.deg2rad(p["mean_wing_angle_deg"])
+    a_up = np.deg2rad(p["upper_arm_flap_amplitude_deg"]) * amp_scale * env
+    a_fore = np.deg2rad(p["upper_arm_flap_amplitude_deg"]
+                        + p["forearm_extra_amplitude_deg"]) * amp_scale * env
+    theta_upper = mean + a_up * w_upper
+    theta_fore = mean + a_fore * w_fore
+    sweep = np.deg2rad(p["upstroke_sweep_deg"]) * upstroke * env   # folded back
+
+    z_body = p["altitude_m"] - p["body_bob_m"] * env * w_upper     # up on downstroke
+    ranges = [np.sqrt(x_body**2 + z_body**2)]
+    amps = [p["body_amplitude"]]
+    s_up = np.linspace(0, p["upper_arm_length_m"], p["points_per_segment"] + 1)[1:]
+    s_fore = np.linspace(0, p["forearm_length_m"], p["points_per_segment"] + 1)[1:]
+    for side in (+1, -1):
+        # shoulder at the body; wrist at the end of the upper arm
+        wrist_y = side * p["upper_arm_length_m"] * np.cos(theta_upper)
+        wrist_z = p["upper_arm_length_m"] * np.sin(theta_upper)
+        for s in s_up:
+            y = side * s * np.cos(theta_upper)
+            z = z_body + s * np.sin(theta_upper)
+            ranges.append(np.sqrt(x_body**2 + y**2 + z**2))
+            amps.append(p["wing_point_amplitude"])
+        for s in s_fore:
+            # forearm swept back (towards -x, away from radar) on the upstroke
+            x = x_body - s * np.sin(sweep)
+            y = wrist_y + side * s * np.cos(sweep) * np.cos(theta_fore)
+            z = z_body + wrist_z + s * np.cos(sweep) * np.sin(theta_fore)
+            ranges.append(np.sqrt(x**2 + y**2 + z**2))
+            amps.append(p["wing_point_amplitude"])
+    return np.array(ranges), np.array(amps)
+
+
 TARGETS = {
     "Drone (quadcopter)": (drone_ranges, "drone", "body_amplitude"),
     "Bird": (bird_ranges, "bird", "body_amplitude"),
     "Walking person": (person_ranges, "person", "torso_amplitude"),
+    "Bird (advanced)": (bird_advanced_ranges, "bird_advanced", "body_amplitude"),
 }
 
 
