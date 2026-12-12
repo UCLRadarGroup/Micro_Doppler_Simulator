@@ -23,7 +23,7 @@ A short, selected list of publications on radar micro-Doppler of drones and bird
 
 ## Bird micro-Doppler
 
-- J. Gong, D. Li, J. Yan, H. Hu and D. Kong, "Measurement and analysis of radar signals modulated by flapping wings of birds," *IEEE Access*, 2022. [doi:10.1109/ACCESS.2022.3197883](https://doi.org/10.1109/ACCESS.2022.3197883)
+- J. Gong, D. Li, J. Yan, H. Hu and D. Kong, "Measurement and analysis of radar signals modulated by flapping wings of birds," *IEEE Access*, vol. 10, pp. 85137–85145, 2022. doi:10.1109/ACCESS.2022.3197883. Open access: [IEEE Xplore](https://ieeexplore.ieee.org/document/9853542), [PDF](https://ieeexplore.ieee.org/ielx7/6287639/6514899/09853542.pdf)
   How wing beats modulate the echo across S-, X- and Ku-band.
 - J. Gong, J. Yan, D. Kong, R. Chen and D. Li, "Formation wing-beat modulation (FWM): a tool for quantifying bird flocks using radar micro-Doppler signals," arXiv:2309.15415, 2023. [arXiv](https://arxiv.org/abs/2309.15415)
   Flocks of birds, as in the flock example in notebook 2.

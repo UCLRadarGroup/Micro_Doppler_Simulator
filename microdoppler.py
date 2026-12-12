@@ -33,9 +33,11 @@ Scatterer models
   points with equal phase. The points are spaced at most a quarter
   wavelength apart; coarser spacing would create false flashes (grating
   lobes) when the line is tilted to the radar.
-* Bird wings and human limbs: rough, diffuse surfaces, so each point has a
-  fixed random phase. The total power of a segment does not depend on how
-  many points are used.
+* Bird wings: rough, diffuse surfaces, so each point has a fixed random
+  phase. The total power of a wing does not depend on how many points are
+  used.
+* Human body: one point per segment (torso, head, thighs, shins, feet,
+  upper arms, forearms, hands), as in Chen's human walking model.
 """
 
 import copy
@@ -131,21 +133,29 @@ def default_config():
             "flock_seed": 11,
         },
         "person": {
-            # Legs and arms are pendulums about the hip. A real foot stops on
-            # the ground during each step; here it keeps swinging, so the feet
-            # briefly move backwards (negative Doppler, down to about -1.4 m/s).
+            # Body segments as single point scatterers (as in Chen's human
+            # model). Each foot stays on the ground during stance and swings
+            # forward during swing; knees come from the hip and ankle
+            # positions (two-link leg); arms swing opposite to the legs.
             "start_range_m": 100.0,
-            "altitude_m": 1.0,             # hip height
-            "approach_speed_m_per_s": 1.4,
-            "torso_amplitude": 1.0,
-            "gait_rate_hz": 1.0,           # strides per second (2 steps)
-            "leg_length_m": 0.9,
-            "leg_swing_deg": 30.0,
-            "arm_length_m": 0.6,
+            "approach_speed_m_per_s": 1.4,     # mean walking speed
+            "gait_rate_hz": 0.9,               # strides per second (2 steps per stride)
+            "stance_fraction": 0.6,            # share of each stride a foot is on the ground
+            "torso_speed_variation_fraction": 0.1,  # torso speeds up and slows twice per stride
+            "torso_bob_m": 0.02,               # torso lowest when both feet are down
+            "hip_height_m": 0.92,              # mean height of the hip joint
+            "thigh_length_m": 0.5,
+            "shin_length_m": 0.5,
+            "ankle_height_m": 0.08,
+            "foot_lift_m": 0.1,                # peak ankle lift during swing
+            "shoulder_above_hip_m": 0.5,
+            "upper_arm_length_m": 0.3,
+            "forearm_length_m": 0.3,
             "arm_swing_deg": 25.0,
-            "points_per_limb": 10,
-            "limb_amplitude": 0.3,         # rms amplitude of one whole limb (diffuse)
-            "scatter_seed": 9,
+            "elbow_bend_deg": 20.0,
+            # relative strengths of the segment echoes
+            "amplitudes": {"torso": 1.0, "head": 0.3, "thigh": 0.35, "shin": 0.3,
+                           "foot": 0.15, "upper_arm": 0.25, "forearm": 0.2, "hand": 0.1},
         },
         "stft": {
             # fast blades need short windows, slow limbs need long ones
@@ -464,32 +474,94 @@ def flock_ranges(t, cfg, lam_m):
     return np.vstack(all_r), np.concatenate(all_a)
 
 
+def _foot_advance(cycles, stride_m, stance_fraction):
+    """Distance a foot has moved forward after `cycles` strides: still during
+    stance, then forward by one stride during swing with a smooth (half
+    cosine) speed profile."""
+    n = np.floor(cycles)
+    u = cycles - n
+    s = np.clip((u - stance_fraction) / (1 - stance_fraction), 0.0, 1.0)
+    return (n + 0.5 - 0.5 * np.cos(np.pi * s)) * stride_m, s
+
+
+def _knee(hip_x, hip_z, ankle_x, ankle_z, thigh, shin):
+    """Two-link leg: knee position from hip and ankle (law of cosines), knee
+    bending forward (towards -x, the walking direction)."""
+    dx, dz = ankle_x - hip_x, ankle_z - hip_z
+    d = np.hypot(dx, dz)
+    if np.any(d >= thigh + shin):
+        raise ValueError(f"ankle out of reach of the hip (max distance {d.max():.3f} m, "
+                         f"leg {thigh + shin:.3f} m): shorten the stride, lower the hip "
+                         "or lengthen the leg")
+    alpha = np.arccos(np.clip((thigh**2 + d**2 - shin**2) / (2 * thigh * d), -1, 1))
+    ux, uz = dx / np.hypot(dx, dz), dz / np.hypot(dx, dz)
+    # rotate the (downward) hip-to-ankle direction by alpha towards -x, so the
+    # knee always bends forward; one fixed branch keeps the motion smooth
+    kx = ux * np.cos(alpha) + uz * np.sin(alpha)
+    kz = -ux * np.sin(alpha) + uz * np.cos(alpha)
+    if np.any(uz >= 0):
+        raise ValueError("ankle above hip: leg geometry is not valid")
+    return hip_x + thigh * kx, hip_z + thigh * kz
+
+
+def person_positions(t, p, lam_m):
+    """Walking person, coming straight towards the radar. Returns positions
+    (n_scatterers, 3, n_samples), amplitudes and segment names.
+
+    Segments (one point each): torso, head, and for each side a thigh, shin,
+    foot, upper arm, forearm and hand. The feet are fixed on the ground
+    during stance (zero Doppler) and swing forward faster than the body; the
+    arms swing opposite to the leg on the same side."""
+    a = p["amplitudes"]
+    v = p["approach_speed_m_per_s"]
+    f = p["gait_rate_hz"]
+    sf = p["stance_fraction"]
+    if not 0 < sf < 1:
+        raise ValueError("stance_fraction must be between 0 and 1")
+    dt = t[1] - t[0]
+    cycles = f * t
+    speed = v * positive_factor(p["torso_speed_variation_fraction"],
+                                np.cos(4 * np.pi * cycles), "torso speed")
+    hip_x = p["start_range_m"] - integrate(speed, dt)
+    hip_z = p["hip_height_m"] - p["torso_bob_m"] * np.cos(4 * np.pi * cycles)
+    zero = np.zeros_like(t)
+    names, positions, amps = [], [], []
+
+    def add(name, x, z, amp):
+        names.append(name)
+        positions.append((x, zero, z))
+        amps.append(complex(amp))
+
+    add("torso", hip_x, hip_z + 0.25, a["torso"])
+    add("head", hip_x, hip_z + p["shoulder_above_hip_m"] + 0.2, a["head"])
+    stride = v / f
+    for side, offset in (("right", 0.0), ("left", 0.5)):
+        # foot placed under the hip at mid-stance
+        advance, swing = _foot_advance(cycles + offset, stride, sf)
+        ankle_x = p["start_range_m"] - stride * (sf / 2 - offset) - advance
+        ankle_z = p["ankle_height_m"] + p["foot_lift_m"] * np.sin(np.pi * swing) ** 2
+        knee_x, knee_z = _knee(hip_x, hip_z, ankle_x, ankle_z,
+                               p["thigh_length_m"], p["shin_length_m"])
+        add(f"{side} thigh", (hip_x + knee_x) / 2, (hip_z + knee_z) / 2, a["thigh"])
+        add(f"{side} shin", (knee_x + ankle_x) / 2, (knee_z + ankle_z) / 2, a["shin"])
+        add(f"{side} foot", ankle_x, ankle_z, a["foot"])
+        # arm: back when the same-side foot lands (start of stance), forward half a stride later
+        theta = -np.deg2rad(p["arm_swing_deg"]) * np.cos(2 * np.pi * (cycles + offset))
+        sh_x, sh_z = hip_x, hip_z + p["shoulder_above_hip_m"]
+        el_x = sh_x - p["upper_arm_length_m"] * np.sin(theta)       # forward = towards -x
+        el_z = sh_z - p["upper_arm_length_m"] * np.cos(theta)
+        fore = theta + np.deg2rad(p["elbow_bend_deg"])
+        hand_x = el_x - p["forearm_length_m"] * np.sin(fore)
+        hand_z = el_z - p["forearm_length_m"] * np.cos(fore)
+        add(f"{side} upper arm", (sh_x + el_x) / 2, (sh_z + el_z) / 2, a["upper_arm"])
+        add(f"{side} forearm", (el_x + hand_x) / 2, (el_z + hand_z) / 2, a["forearm"])
+        add(f"{side} hand", hand_x, hand_z, a["hand"])
+    return np.array(positions), np.array(amps, dtype=complex), names
+
+
 def person_ranges(t, p, lam_m):
-    """Walking person: torso point plus legs and arms as pendulums swinging
-    towards/away from the radar. Left/right limbs swing in antiphase and each
-    arm opposite to the leg on the same side (arms approximated at hip
-    height). Simplification: real feet stop during each step; these keep
-    swinging, so they briefly move backwards."""
-    rng = np.random.default_rng(p["scatter_seed"])
-    x_torso = p["start_range_m"] - p["approach_speed_m_per_s"] * t
-    alt = p["altitude_m"]
-    ranges = [np.sqrt(x_torso**2 + alt**2)]
-    amps = [complex(p["torso_amplitude"])]
-    w = 2 * np.pi * p["gait_rate_hz"]
-    limbs = [(p["leg_length_m"], p["leg_swing_deg"], 0.0),
-             (p["leg_length_m"], p["leg_swing_deg"], np.pi),
-             (p["arm_length_m"], p["arm_swing_deg"], np.pi),
-             (p["arm_length_m"], p["arm_swing_deg"], 0.0)]
-    n = p["points_per_limb"]
-    for length, swing_deg, phase in limbs:
-        theta = np.deg2rad(swing_deg) * np.sin(w * t + phase)
-        for s, a in zip((np.arange(n) + 0.5) * length / n,
-                        diffuse_amplitudes(n, p["limb_amplitude"], rng)):
-            x = x_torso - s * np.sin(theta)       # theta > 0: limb forward (towards radar)
-            z = alt - s * np.cos(theta)
-            ranges.append(np.sqrt(x**2 + z**2))
-            amps.append(a)
-    return np.array(ranges), np.array(amps, dtype=complex)
+    pos, amps, _ = person_positions(t, p, lam_m)
+    return ranges_from_positions(pos), amps
 
 
 # name: (range function, config key (None = whole config), reference amplitude key)
@@ -498,7 +570,7 @@ TARGETS = {
     "Bird (basic)": (bird_basic_ranges, "bird_basic", "body_amplitude"),
     "Bird (advanced)": (bird_advanced_ranges, "bird_advanced", "body_amplitude"),
     "Bird flock": (flock_ranges, None, "body_amplitude"),
-    "Walking person": (person_ranges, "person", "torso_amplitude"),
+    "Walking person": (person_ranges, "person", None),
 }
 
 
@@ -576,6 +648,9 @@ def simulate_target(name, cfg, t=None):
     if key is None:                     # the flock is built from the whole config
         r, a = fn(t, cfg, lam)
         reference_amplitude = cfg["bird_advanced"][amp_key]
+    elif amp_key is None:               # the person: reference is the torso
+        r, a = fn(t, cfg[key], lam)
+        reference_amplitude = cfg[key]["amplitudes"]["torso"]
     else:
         r, a = fn(t, cfg[key], lam)
         reference_amplitude = cfg[key][amp_key]
@@ -802,4 +877,67 @@ def plot_bird_geometry(cfg):
     _side_view(axes[3], pb["start_range_m"], pb["altitude_m"], pb["approach_speed_m_per_s"], "Bird")
     fig.suptitle("Bird models: where the scatterers are and how they move "
                  "(dots = scatterer points, colour = time)")
+    return fig
+
+
+def plot_person_geometry(cfg):
+    """Stick figure of the walking person at eight points through one
+    stride (side view, colour = time), the segment points, and each
+    segment's speed over two strides. Returns the figure."""
+    import matplotlib.pyplot as plt
+    p = cfg["person"]
+    lam = wavelength_m(cfg["radar"]["carrier_freq_hz"])
+    period = 1 / p["gait_rate_hz"]
+    t = np.linspace(0, 2 * period, 2001)
+    pos, _, names = person_positions(t, p, lam)
+    x, z = pos[:, 0, :], pos[:, 2, :]
+    i_torso = names.index("torso")
+    hip_x, hip_z = x[i_torso], z[i_torso] - 0.25
+    sh_z = hip_z + p["shoulder_above_hip_m"]
+    cmap = plt.get_cmap("viridis")
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [1.3, 1]},
+                             constrained_layout=True)
+
+    ax = axes[0]
+    snaps = np.linspace(0, period, 9)[:-1]
+    for j, ts in enumerate(snaps):
+        i = int(np.argmin(np.abs(t - ts)))
+        shift = -j * 0.55                                  # spread the figures out
+        c = cmap(j / len(snaps))
+        hx, hz = hip_x[i], hip_z[i]
+        for side in ("right", "left"):
+            th, ft = names.index(f"{side} thigh"), names.index(f"{side} foot")
+            knee_x, knee_z = 2 * x[th, i] - hx, 2 * z[th, i] - hz
+            ua, hd = names.index(f"{side} upper arm"), names.index(f"{side} hand")
+            el_x, el_z = 2 * x[ua, i] - hx, 2 * z[ua, i] - sh_z[i]
+            style = "-" if side == "right" else "--"
+            ax.plot(np.array([hx, knee_x, x[ft, i]]) - hx + shift, [hz, knee_z, z[ft, i]],
+                    style, color=c, lw=2)
+            ax.plot(np.array([hx, el_x, x[hd, i]]) - hx + shift, [sh_z[i], el_z, z[hd, i]],
+                    style, color=c, lw=1.5)
+        ax.plot([shift, shift], [hz, sh_z[i] + 0.2], "-", color=c, lw=3)
+        ax.plot(x[:, i] - hx + shift, z[:, i], ".", color="k", ms=4)
+    ax.annotate("walking towards the radar", xy=(-4.6, 1.9), xytext=(-2.2, 1.9),
+                va="center", arrowprops=dict(arrowstyle="->", lw=1.5), fontsize=9)
+    ax.set_aspect("equal")
+    ax.set_xlim(-4.7, 0.6)
+    ax.set_ylim(-0.05, 2.05)
+    ax.set_xticks([])
+    ax.set_ylabel("Height (m)")
+    ax.set_title("One stride, side view (solid = right limbs, dashed = left; dots = scatterers)")
+    sm = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(0, 1))
+    fig.colorbar(sm, ax=ax, label="Time through one stride (fraction)", shrink=0.7)
+
+    ax = axes[1]
+    speed = -np.gradient(x, t, axis=1)                    # approach speed of each point
+    show = ["torso", "right thigh", "right shin", "right foot", "right hand", "left foot"]
+    for n in show:
+        ax.plot(t, speed[names.index(n)], label=n, lw=2 if "foot" in n else 1.2,
+                ls="--" if n.startswith("left") else "-")
+    ax.axhline(0, color="0.6", lw=0.8)
+    ax.set_xlabel("Time (s)")
+    ax.set_ylabel("Approach speed (m/s)")
+    ax.set_title("Segment speeds: feet stop, then swing at about 4x body speed")
+    ax.legend(fontsize=8, ncol=2)
+    fig.suptitle("Walking person model: where the scatterers are and how they move")
     return fig

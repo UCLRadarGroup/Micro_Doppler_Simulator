@@ -29,15 +29,17 @@ where $r_k(t)$ is the range to scatterer $k$. A spectrogram (short-time Fourier 
 - **Bird (basic)**: body plus two wings flapping up and down 5 times a second.
 - **Bird (advanced)**: the same bird with flap-glide flight, a two-part wing (upper arm and forearm), a slower downstroke with the forearm swept back on the upstroke, a bobbing body, and small random changes in flap rate, flap size and speed.
 - **Bird flock**: five advanced birds with different positions, speeds and flap rates.
-- **Person**: torso plus legs and arms swinging like pendulums. Real feet stop on the ground during each step; these do not.
+- **Person**: one point per body segment (torso, head, thighs, shins, feet, upper arms, forearms, hands). Each foot stays on the ground during stance and swings forward at up to about four times the walking speed; the knees follow from the hip and ankle positions, and the arms swing opposite to the legs.
 
-Wings and limbs are modelled as rough (diffuse) surfaces, and blade points are kept less than a quarter wavelength apart, so the results do not depend on how many points are used.
+Wings are modelled as rough (diffuse) surfaces, and blade points are kept less than a quarter wavelength apart, so the results do not depend on how many points are used.
 
 The diagrams below are drawn from the same position functions the simulation uses.
 
 ![Drone model geometry](figures/drone_model_geometry.png)
 
 ![Bird model geometry](figures/bird_model_geometry.png)
+
+![Walking person model geometry](figures/person_model_geometry.png)
 
 ### Example outputs
 
@@ -70,5 +72,6 @@ Tested with Python 3.13, NumPy 2.5.3, SciPy 1.18.1 and Matplotlib 3.11.2.
 
 ## Version history
 
-- **v2**: corrected scatterer models (no false flashes from point spacing; rough wings and limbs), consistent sign convention (positive = closing), advanced bird and flock, rotor speed variation, blade flashes vs HERM lines, model diagrams, literature list, and fixes from an independent review.
+- **v3**: walking person rebuilt from body segments (feet still during stance, knees, arms swinging opposite to the legs), so the arm and leg traces appear clearly; person model diagram.
+- **v2**: corrected scatterer models (no false flashes from point spacing; rough wings), consistent sign convention (positive = closing), advanced bird and flock, rotor speed variation, blade flashes vs HERM lines, drone and bird model diagrams, literature list, and fixes from an independent review.
 - **v1**: first release for the workshop.
