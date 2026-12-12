@@ -25,7 +25,7 @@ $$s(t) = \sum_k a_k \, e^{j\phi_k} \, e^{-j 4\pi r_k(t)/\lambda} + \text{noise}$
 where $r_k(t)$ is the range to scatterer $k$. A spectrogram (short-time Fourier transform) of $s(t)$ shows the micro-Doppler signature.
 
 - **Geometry**: an X-band (10 GHz) radar on the ground; each target starts 100 m away and comes straight towards it. Positive Doppler means closing.
-- **Drone**: body plus 4 rotors with 2 blades each, about 95 to 110 revolutions per second, with rotor speeds that wander slightly as a flight controller adjusts them. Blades are modelled as smooth, specular lines.
+- **Drone**: body plus 4 rotors with 2 blades each, about 98 to 104 revolutions per second, with rotor speeds that wander slightly as a flight controller adjusts them. Blades are modelled as smooth, specular lines.
 - **Bird (basic)**: body plus two wings flapping up and down 5 times a second.
 - **Bird (advanced)**: the same bird with flap-glide flight, a two-part wing (upper arm and forearm), a slower downstroke with the forearm swept back on the upstroke, a bobbing body, and small random changes in flap rate, flap size and speed.
 - **Bird flock**: five advanced birds with different positions, speeds and flap rates.
@@ -72,6 +72,6 @@ Tested with Python 3.13, NumPy 2.5.3, SciPy 1.18.1 and Matplotlib 3.11.2.
 
 ## Version history
 
-- **v3**: walking person rebuilt from body segments (feet still during stance, knees, arms swinging opposite to the legs), so the arm and leg traces appear clearly; person model diagram.
+- **v3**: walking person rebuilt from body segments (feet still during stance, knees, arms swinging opposite to the legs), so the arm and leg traces appear clearly; person model diagram; the drone in the main comparison now shows HERM lines (long window, rotor speeds closer together, as when hovering).
 - **v2**: corrected scatterer models (no false flashes from point spacing; rough wings), consistent sign convention (positive = closing), advanced bird and flock, rotor speed variation, blade flashes vs HERM lines, drone and bird model diagrams, literature list, and fixes from an independent review.
 - **v1**: first release for the workshop.

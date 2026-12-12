@@ -72,10 +72,10 @@ def default_config():
             "blades_per_rotor": 2,
             "min_points_per_blade": 15,    # raised automatically to keep spacing <= lambda/4
             "blade_amplitude": 0.6,        # coherent amplitude of one whole blade
-            "rotor_rate_hz": [95.0, 100.0, 105.0, 110.0],   # mean rate of each rotor
+            "rotor_rate_hz": [98.0, 100.0, 102.0, 104.0],   # mean rate of each rotor
             # Flight control keeps adjusting each motor, so rotor speeds wander.
             # Set to 0 for perfectly constant rotors (straight HERM lines).
-            "rotor_rate_variation_fraction": 0.03,
+            "rotor_rate_variation_fraction": 0.02,
             "rotor_rate_correlation_s": 0.1,
             "rotor_seed": 3,
         },
@@ -159,7 +159,9 @@ def default_config():
         },
         "stft": {
             # fast blades need short windows, slow limbs need long ones
-            "window_samples": {"Drone (quadcopter)": 256,   # 12.8 ms at 20 kHz
+            # the drone default is a long window (HERM lines); use about 16
+            # samples (0.8 ms) to see individual blade flashes instead
+            "window_samples": {"Drone (quadcopter)": 4096,  # 205 ms at 20 kHz
                                "Bird (basic)": 1024,        # 51 ms
                                "Bird (advanced)": 1024,
                                "Bird flock": 1024,
