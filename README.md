@@ -13,6 +13,7 @@ Example scripts and Jupyter notebooks that show the micro-Doppler signatures of 
 | [1. Radar basics](notebooks/01_radar_basics.ipynb) | Range from echo delay, Doppler shift, and a first micro-Doppler example | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/01_radar_basics.ipynb) |
 | [2. Drone, bird or person?](notebooks/02_drone_bird_person.ipynb) | How the models are built, the three signatures side by side, basic vs advanced bird, a flock, and blade flashes vs HERM lines | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/02_drone_bird_person.ipynb) |
 | [3. Explore the parameters](notebooks/03_explore_parameters.ipynb) | Frequency band, rotor speed, spectrogram window length and bird flight behaviour | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/03_explore_parameters.ipynb) |
+| [4. Range-time intensity](notebooks/04_range_time_intensity.ipynb) | X-band RTI of the drone, bird and person at typical speeds and representative RCS, echo fluctuation, and all three in one scene | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UCLRadarGroup/Micro_Doppler_Simulator/blob/main/notebooks/04_range_time_intensity.ipynb) |
 
 The quickest way to try them is the **Open in Colab** buttons: nothing to install, just a Google account.
 
@@ -43,6 +44,10 @@ The diagrams below are drawn from the same position functions the simulation use
 
 ### Example outputs
 
+![Range-time intensity of the three targets](figures/rti_drone_bird_person.png)
+
+Range-time intensity at X-band with 1 m range resolution: drone 8 m/s and about 0.02 m², bird 12 m/s and about 0.003 m², person 1.4 m/s and about 1 m² (representative values; real RCS varies widely with aspect, size and species). In range alone the drone and bird look alike; the micro-Doppler signatures below tell them apart.
+
 ![Basic vs advanced bird model](figures/bird_basic_vs_advanced.png)
 
 ![One bird vs a flock of five](figures/bird_flock.png)
@@ -72,6 +77,7 @@ Tested with Python 3.13, NumPy 2.5.3, SciPy 1.18.1 and Matplotlib 3.11.2.
 
 ## Version history
 
+- **v4**: new notebook 4 with X-band range-time intensity (RTI) plots of the drone, bird and person at typical speeds with representative RCS, echo fluctuation along each track, and all three in one scene.
 - **v3**: walking person rebuilt from body segments (feet still during stance, knees, arms swinging opposite to the legs), so the arm and leg traces appear clearly; person model diagram; the drone in the main comparison now shows HERM lines (long window, rotor speeds closer together, as when hovering).
 - **v2**: corrected scatterer models (no false flashes from point spacing; rough wings), consistent sign convention (positive = closing), advanced bird and flock, rotor speed variation, blade flashes vs HERM lines, drone and bird model diagrams, literature list, and fixes from an independent review.
 - **v1**: first release for the workshop.

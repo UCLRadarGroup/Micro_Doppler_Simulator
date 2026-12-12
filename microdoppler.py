@@ -157,6 +157,29 @@ def default_config():
             "amplitudes": {"torso": 1.0, "head": 0.3, "thigh": 0.35, "shin": 0.3,
                            "foot": 0.15, "upper_arm": 0.25, "forearm": 0.2, "hand": 0.1},
         },
+        "rti": {
+            # Range-time intensity (RTI) simulation: a stepped-frequency /
+            # wideband X-band radar measuring one range profile per dwell.
+            "bandwidth_hz": 150e6,             # range resolution c / 2B = 1 m
+            "frequency_step_hz": 250e3,        # unambiguous range c / 2 step = 600 m
+            "profile_rate_hz": 100.0,          # range profiles per second
+            "duration_s": 10.0,
+            # SNR of a 1 m^2 target at the reference range, per profile
+            "reference_snr_db": 50.0,
+            "reference_range_m": 100.0,
+            "seed": 4,
+            # typical speeds and representative X-band RCS for each class
+            # (orders of magnitude only: RCS changes a lot with aspect,
+            # size and species)
+            "targets": {
+                "Drone (quadcopter)": {"start_range_m": 250.0, "approach_speed_m_per_s": 8.0,
+                                       "rcs_m2": 0.02},     # about -17 dBsm
+                "Bird (advanced)": {"start_range_m": 300.0, "approach_speed_m_per_s": 12.0,
+                                    "rcs_m2": 0.003},       # about -25 dBsm, pigeon-sized
+                "Walking person": {"start_range_m": 150.0, "approach_speed_m_per_s": 1.4,
+                                   "rcs_m2": 1.0},          # about 0 dBsm
+            },
+        },
         "stft": {
             # fast blades need short windows, slow limbs need long ones
             # the drone default is a long window (HERM lines); use about 16
@@ -943,3 +966,109 @@ def plot_person_geometry(cfg):
     ax.legend(fontsize=8, ncol=2)
     fig.suptitle("Walking person model: where the scatterers are and how they move")
     return fig
+
+
+
+# --------------------------------------------------------------------------
+# Range-time intensity (RTI)
+# --------------------------------------------------------------------------
+POSITION_FUNCTIONS = {
+    "Drone (quadcopter)": (drone_positions, "drone"),
+    "Bird (basic)": (bird_basic_positions, "bird_basic"),
+    "Bird (advanced)": (bird_advanced_positions, "bird_advanced"),
+    "Walking person": (person_positions, "person"),
+}
+
+
+def rti_target(name, cfg, t):
+    """Slant ranges (n_scatterers, n_profiles) and complex amplitudes of one
+    target in the RTI scenario. Amplitudes are scaled so that the target's
+    total (incoherent) RCS is rti.targets[name].rcs_m2."""
+    fn, key = POSITION_FUNCTIONS[name]
+    scenario = cfg["rti"]["targets"][name]
+    p = dict(cfg[key], start_range_m=scenario["start_range_m"],
+             approach_speed_m_per_s=scenario["approach_speed_m_per_s"])
+    lam = wavelength_m(cfg["radar"]["carrier_freq_hz"])
+    out = fn(t, p, lam)
+    pos, amps = out[0], out[1]
+    scale = np.sqrt(scenario["rcs_m2"] / np.sum(np.abs(amps) ** 2))
+    return ranges_from_positions(pos), amps * scale
+
+
+def simulate_rti(names, cfg):
+    """Range profiles over time for one or more targets seen together.
+
+    Each profile is a stepped-frequency sweep across rti.bandwidth_hz around
+    the radar carrier, taken as instantaneous (stop-and-hop), Hann-weighted
+    and inverse-FFT'd to range. Echo amplitude is sqrt(RCS) / R^2 relative to
+    the reference target; noise is set by reference_snr_db.
+
+    Returns (time_s, range_m, power_db) with power in dB above the noise
+    floor, shape (n_ranges, n_profiles)."""
+    r_cfg = cfg["rti"]
+    n_freq = int(round(r_cfg["bandwidth_hz"] / r_cfg["frequency_step_hz"]))
+    freqs = cfg["radar"]["carrier_freq_hz"] + r_cfg["frequency_step_hz"] * (
+        np.arange(n_freq) - n_freq / 2)
+    n_prof = int(round(r_cfg["duration_s"] * r_cfg["profile_rate_hz"]))
+    if n_prof < 2:
+        raise ValueError("RTI needs at least 2 profiles")
+    t = np.arange(n_prof) / r_cfg["profile_rate_hz"]
+    unambiguous_m = SPEED_OF_LIGHT_M_PER_S / (2 * r_cfg["frequency_step_hz"])
+
+    data = np.zeros((n_prof, n_freq), dtype=complex)
+    for name in names:
+        ranges, amps = rti_target(name, cfg, t)
+        if ranges.max() >= unambiguous_m:
+            raise ValueError(f"{name} is beyond the unambiguous range of {unambiguous_m:.0f} m")
+        gain = (r_cfg["reference_range_m"] / ranges) ** 2          # two-way R^-4 in power
+        for r_k, a_k, g_k in zip(ranges, amps, gain):
+            data += (a_k * g_k)[:, None] * np.exp(
+                -4j * np.pi * np.outer(r_k, freqs) / SPEED_OF_LIGHT_M_PER_S)
+
+    window = np.hanning(n_freq)
+    # noise per frequency sample so that a 1 m^2 target at the reference
+    # range has reference_snr_db after range compression
+    noise_var = window.sum() ** 2 / (np.sum(window**2) * 10 ** (r_cfg["reference_snr_db"] / 10))
+    rng = np.random.default_rng(r_cfg["seed"])
+    data += np.sqrt(noise_var / 2) * (rng.normal(size=data.shape) + 1j * rng.normal(size=data.shape))
+
+    n_fft = 4 * n_freq                                              # 4x interpolation in range
+    profiles = np.fft.ifft(data * window, n=n_fft, axis=1) * n_fft  # undo numpy's 1/n
+    range_m = np.arange(n_fft) * unambiguous_m / n_fft
+    noise_floor = noise_var * np.sum(window**2)
+    power_db = 10 * np.log10(np.abs(profiles.T) ** 2 / noise_floor + 1e-12)
+    return t, range_m, power_db
+
+
+def plot_rti(ax, t, range_m, power_db, title, range_lim_m=None, max_db=60.0):
+    """Draw an RTI: range against time, colour = power above noise (dB)."""
+    im = ax.pcolormesh(t, range_m, power_db, shading="auto", cmap="jet",
+                       vmin=0.0, vmax=max_db)
+    if range_lim_m is not None:
+        ax.set_ylim(*range_lim_m)
+    ax.set_xlabel("Time (s)")
+    ax.set_ylabel("Range (m)")
+    ax.set_title(title)
+    return im
+
+
+def track_power_db(t, range_m, power_db, name, cfg, half_width_m):
+    """Strongest echo within half_width_m of the target's body range, for
+    each profile: how the echo strength fluctuates along the track."""
+    ranges, _ = rti_target(name, cfg, t)
+    body = ranges[0]
+    out = np.empty(t.size)
+    for i, rb in enumerate(body):
+        sel = np.abs(range_m - rb) <= half_width_m
+        if not np.any(sel):
+            raise ValueError("half_width_m is smaller than the range sample spacing")
+        out[i] = power_db[sel, i].max()
+    return out
+
+
+def expected_snr_db(rcs_m2, range_m, cfg):
+    """Radar-equation SNR after range compression: reference_snr_db for a
+    1 m^2 target at reference_range_m, scaling as RCS / R^4."""
+    r = cfg["rti"]
+    return (r["reference_snr_db"] + 10 * np.log10(rcs_m2)
+            - 40 * np.log10(np.asarray(range_m) / r["reference_range_m"]))
