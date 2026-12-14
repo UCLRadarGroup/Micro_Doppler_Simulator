@@ -41,6 +41,7 @@ Scatterer models
 """
 
 import copy
+import warnings
 
 import numpy as np
 from scipy.constants import c as SPEED_OF_LIGHT_M_PER_S
@@ -704,14 +705,22 @@ def max_doppler_hz(ranges_m, t, lam_m):
     return float(np.max(np.abs(2 * range_rate / lam_m)))
 
 
+class AliasingWarning(UserWarning):
+    """Some scatterer's Doppler is outside +/- PRF/2, so it wraps round."""
+
+
 def check_no_aliasing(ranges_m, t, lam_m, prf_hz, name):
-    """Fail loudly if any scatterer's Doppler is outside +/- PRF/2."""
+    """Warn (AliasingWarning) if any scatterer's Doppler is outside +/- PRF/2.
+    The simulation still runs, so the wrapped (aliased) signature can be
+    seen; turn the warning into an error with
+    warnings.simplefilter("error", md.AliasingWarning)."""
     fmax = max_doppler_hz(ranges_m, t, lam_m)
     if fmax >= prf_hz / 2:
-        raise ValueError(
+        warnings.warn(
             f"{name}: max Doppler {fmax:.0f} Hz is above PRF/2 = {prf_hz / 2:.0f} Hz, so the "
-            f"signature would alias. Use a PRF of at least {2.2 * fmax:.0f} Hz "
-            f"(twice the max Doppler plus a 10% margin).")
+            f"signature aliases (wraps round the Doppler axis). A PRF of at least "
+            f"{2.2 * fmax:.0f} Hz (twice the max Doppler plus a 10% margin) avoids this.",
+            AliasingWarning, stacklevel=3)
     return fmax
 
 

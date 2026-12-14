@@ -64,7 +64,7 @@ A drone that stops to hover has no body Doppler, so MTI removes its body along w
 
 A short spectrogram window shows individual blade flashes; a long one shows HERM lines. For $N$ blades at $f_{rot}$ revolutions per second the HERM lines are spaced by $N f_{rot}$; the flash rate is $N f_{rot}$ for an even number of blades and $2 N f_{rot}$ for an odd number.
 
-All the physical settings are in `default_config()` in [`microdoppler.py`](microdoppler.py). The code stops with an error if a setting would make a signature alias, or if a spectrogram window is longer than the signal. Notebook 1 checks that a single moving point gives the expected Doppler shift.
+All the physical settings are in `default_config()` in [`microdoppler.py`](microdoppler.py). The code warns (`AliasingWarning`) if the PRF is too low for a signature, so the wrapping can be seen, and stops with an error if a spectrogram window is longer than the signal. Notebook 1 checks that a single moving point gives the expected Doppler shift.
 
 ## Further reading
 
@@ -85,6 +85,7 @@ Tested with Python 3.13, NumPy 2.5.3, SciPy 1.18.1 and Matplotlib 3.11.2.
 
 ## Version history
 
+- **v6**: aliasing now gives a warning instead of an error, and notebook 3 shows what a too-low PRF does to a drone signature (Doppler wrapping).
 - **v5**: non-linear flight paths (stop-and-go drone, circling bird) shown in range and Doppler; ground clutter with MTI (3-pulse canceller) and a zero-Doppler clutter notch, including a hovering drone that MTI misses but blade micro-Doppler still reveals.
 - **v4**: new notebook 4 with X-band range-time intensity (RTI) plots of the drone, bird and person at typical speeds with representative RCS, echo fluctuation along each track, and all three in one scene.
 - **v3**: walking person rebuilt from body segments (feet still during stance, knees, arms swinging opposite to the legs), so the arm and leg traces appear clearly; person model diagram; the drone in the main comparison now shows HERM lines (long window, rotor speeds closer together, as when hovering).
